@@ -1,0 +1,122 @@
+"""قاعدة البيانات: مستخدمو البوت، الورد، الختمة، النقاط، الحلقات."""
+import logging
+
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
+
+import config as cfg
+
+log = logging.getLogger("rafiq.db")
+pool = None
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users(
+  tg_id BIGINT PRIMARY KEY,
+  name TEXT,
+  joined TIMESTAMPTZ DEFAULT now(),
+  per_day INT DEFAULT 5,
+  next_verse INT DEFAULT 1,
+  hifz_rem TEXT,
+  hifz_last DATE,
+  khatma_start DATE,
+  khatma_days INT,
+  khatma_rem TEXT,
+  khatma_last DATE,
+  points INT DEFAULT 0,
+  streak INT DEFAULT 0,
+  best INT DEFAULT 0,
+  last_done DATE,
+  weak JSONB DEFAULT '[]'::jsonb,
+  state TEXT,
+  sdata JSONB DEFAULT '{}'::jsonb,
+  halaqa INT
+);
+CREATE TABLE IF NOT EXISTS events(
+  tg_id BIGINT, day DATE, points INT DEFAULT 0, verses INT DEFAULT 0, khatma INT DEFAULT 0,
+  PRIMARY KEY(tg_id, day)
+);
+CREATE TABLE IF NOT EXISTS halaqas(
+  id SERIAL PRIMARY KEY, code TEXT UNIQUE, name TEXT, owner BIGINT, created TIMESTAMPTZ DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS halaqa_members(
+  halaqa INT, tg_id BIGINT, joined TIMESTAMPTZ DEFAULT now(), PRIMARY KEY(halaqa, tg_id)
+);
+CREATE TABLE IF NOT EXISTS tafsir(
+  n INT PRIMARY KEY, text TEXT, fetched TIMESTAMPTZ DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS meta(
+  k TEXT PRIMARY KEY, v TEXT
+);
+"""
+
+COLS = {"name", "per_day", "next_verse", "hifz_rem", "hifz_last", "khatma_start", "khatma_days",
+        "khatma_rem", "khatma_last", "points", "streak", "best", "last_done", "weak", "state",
+        "sdata", "halaqa"}
+
+
+def init():
+    global pool
+    if pool is None:
+        pool = ConnectionPool(cfg.DATABASE_URL, min_size=1, max_size=4, max_idle=120,
+                              kwargs={"autocommit": True})
+    with pool.connection() as c:
+        c.execute(SCHEMA)
+
+
+def q(sql, args=(), fetch=None):
+    with pool.connection() as c:
+        cur = c.execute(sql, args)
+        if fetch == "one":
+            row = cur.fetchone()
+            if row is None:
+                return None
+            names = [d.name for d in cur.description]
+            return dict(zip(names, row))
+        if fetch == "all":
+            names = [d.name for d in cur.description]
+            return [dict(zip(names, r)) for r in cur.fetchall()]
+        return cur.rowcount
+
+
+def get_user(tg_id, name=None):
+    row = q("SELECT * FROM users WHERE tg_id=%s", (tg_id,), fetch="one")
+    if row is None:
+        q("INSERT INTO users(tg_id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING", (tg_id, name or ""))
+        row = q("SELECT * FROM users WHERE tg_id=%s", (tg_id,), fetch="one")
+    elif name and not row.get("name"):
+        upd_user(tg_id, name=name)
+        row["name"] = name
+    return row
+
+
+def upd_user(tg_id, **fields):
+    sets, args = [], []
+    for k, v in fields.items():
+        if k not in COLS:
+            continue
+        if k in ("weak", "sdata"):
+            v = Jsonb(v)
+        sets.append(f"{k}=%s")
+        args.append(v)
+    if not sets:
+        return
+    args.append(tg_id)
+    q(f"UPDATE users SET {', '.join(sets)} WHERE tg_id=%s", args)
+
+
+def add_event(tg_id, day, points=0, verses=0, khatma=0):
+    q("""INSERT INTO events(tg_id, day, points, verses, khatma) VALUES (%s,%s,%s,%s,%s)
+         ON CONFLICT (tg_id, day) DO UPDATE SET
+           points=events.points+EXCLUDED.points, verses=events.verses+EXCLUDED.verses,
+           khatma=events.khatma+EXCLUDED.khatma""", (tg_id, day, points, verses, khatma))
+
+
+def meta_get(k):
+    r = q("SELECT v FROM meta WHERE k=%s", (k,), fetch="one")
+    return r["v"] if r else None
+
+
+def meta_set(k, v):
+    q("INSERT INTO meta(k,v) VALUES (%s,%s) ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", (k, str(v)))
