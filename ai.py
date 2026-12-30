@@ -41,24 +41,27 @@ async def generate(prompt, system=None, audio=None, mime="audio/ogg", json_mode=
         body["systemInstruction"] = {"parts": [{"text": system}]}
     if json_mode:
         body["generationConfig"]["responseMimeType"] = "application/json"
-    model = cfg.GEMINI_MODEL or "gemini-2.5-flash-lite"
-    for attempt in range(2):
-        try:
-            async with httpx.AsyncClient(timeout=timeout) as c:
-                r = await c.post(API_URL.format(model=model),
-                                 headers={"Content-Type": "application/json",
-                                          "x-goog-api-key": cfg.GEMINI_API_KEY},
-                                 json=body)
-            if r.status_code == 200:
-                return _extract_text(r.json()) or None
-            log.warning("gemini %s: %s", r.status_code, r.text[:300])
-            if r.status_code not in (429, 500, 502, 503, 504):
-                return None
-        except Exception as e:
-            log.warning("gemini call failed (attempt %s): %s", attempt + 1, str(e)[:120])
-        if attempt == 0:
-            import asyncio
-            await asyncio.sleep(1.5)
+    models = []
+    for m in (cfg.GEMINI_MODEL, "gemini-2.5-flash"):
+        if m and m not in models:
+            models.append(m)
+    for model in models:
+        for attempt in range(1):
+            try:
+                async with httpx.AsyncClient(timeout=timeout) as c:
+                    r = await c.post(API_URL.format(model=model),
+                                     headers={"Content-Type": "application/json",
+                                              "x-goog-api-key": cfg.GEMINI_API_KEY},
+                                     json=body)
+                if r.status_code == 200:
+                    return _extract_text(r.json()) or None
+                log.warning("gemini %s %s: %s", model, r.status_code, r.text[:300])
+                if r.status_code in (400, 404):
+                    break
+            except Exception as e:
+                log.warning("gemini %s call failed: %s", model, str(e)[:120])
+        if models[-1] != model:
+            continue
     return None
 
 
