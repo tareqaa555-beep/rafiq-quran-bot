@@ -22,7 +22,7 @@ def test_quran_data():
 def test_refs_and_surahs():
     assert qdata.short_surah(1) == "الفاتحة"
     assert qdata.ref(1) == "الفاتحة 1"
-    assert qdata.ref(255) == "البقرة 255"
+    assert qdata.ref(262) == "البقرة 255"
     assert qdata.surah_start_by_name("الكهف") == 18
     assert qdata.surah_start_by_name("18") == 18
     assert qdata.surah_start_by_name("يس") == 36
