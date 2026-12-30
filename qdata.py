@@ -32,7 +32,8 @@ def short_surah(num):
     s = next((x for x in SURAHS if x["n"] == num), None)
     name = s["name"] if s else str(num)
     name = re.sub("^سُورَةُ\s*", "", name).strip()
-    return name
+    name = _AR_DIAC.sub("", name).replace("ٱ", "ا").strip()
+    return name or str(num)
 
 
 def ref(n):
