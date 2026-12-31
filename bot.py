@@ -1,7 +1,9 @@
 """بوت رفيق القرآن: الورد اليومي، التسميع الصوتي، التفسير، الختمة، النقاط، الحلقات."""
+import asyncio
 import difflib
 import logging
 import random
+import re
 import secrets
 from datetime import date, datetime, timedelta, timezone
 
@@ -63,7 +65,7 @@ def main_kb():
         [tg.btn("🔁 مراجعة", callback_data="r:now"), tg.btn("💡 تفسير وتدبر", callback_data="f:day")],
         [tg.btn("🕋 ختمة", callback_data="k:day"), tg.btn("👥 حلقتي", callback_data="h:menu")],
         [tg.btn("🤝 رفيق الحفظ", callback_data="p:pair"), tg.btn("🏆 نقاطي", callback_data="p:me")],
-        [tg.btn("⚙️ الإعدادات", callback_data="s:menu")],
+        [tg.btn("💬 اسأل رفيق", callback_data="c:start"), tg.btn("⚙️ الإعدادات", callback_data="s:menu")],
     ])
 
 
@@ -241,6 +243,12 @@ async def on_msg(msg):
     if text == "/id":
         await tg.send_message(chat_id, f"معرّفك: <code>{uid}</code>")
         return
+    if text.startswith("/chat") or text.startswith("/ask"):
+        await chats_start(chat_id, u)
+        return
+    if text.startswith("/memory") or text.startswith("/mem"):
+        await memory_menu(chat_id, uid, None)
+        return
 
     state = u.get("state")
     sdata = u.get("sdata") or {}
@@ -248,6 +256,8 @@ async def on_msg(msg):
     if voice:
         if state == "tasmi":
             await tasmi_voice(chat_id, u, voice, sdata)
+        elif ai.available():
+            await chat_voice_answer(chat_id, u, voice)
         else:
             await tg.send_message(chat_id, "🎙️ للاستماع والتسميع اضغط 🎯 تسميع من القائمة.", main_kb())
         return
@@ -269,6 +279,8 @@ async def on_msg(msg):
         await surah_chosen(chat_id, u, text)
     elif state == "pair_code":
         await pair_accept(chat_id, uid, text)
+    elif ai.available():
+        await chat_answer(chat_id, u, text)
     else:
         await tg.send_message(chat_id, main_text(u), main_kb())
 
@@ -284,7 +296,8 @@ async def send_welcome(chat_id, u):
            "• 🕋 <b>ختمة</b>: جدول 30 أو 60 يوماً.\n"
            "• 🏆 <b>نقاط</b> وسلسلة أيام ولوحة صدارة وبطاقة إنجاز تشاركها.\n"
            "• 👥 <b>حلقة</b>: اجتمعوا معاً وتصلكم تقارير التقدم.\n"
-           "• 🤝 <b>رفيق الحفظ</b>: اربط نفسك بصديق وشدوا بعض.\n")
+           "• 🤝 <b>رفيق الحفظ</b>: اربط نفسك بصديق وشدوا بعض.\n"
+           "• 💬 <b>اسأل رفيق</b>: اكتب أو أرسل صوتك بأي سؤال، ويتذكر ما تحبه عنك.\n")
     if new:
         txt += "\nابدأ بوردك اليومي من 📖 <b>ورد اليوم</b>."
     await tg.send_message(chat_id, txt, main_kb())
@@ -514,6 +527,21 @@ async def on_cb(cb):
             db.q("DELETE FROM halaqa_members WHERE halaqa=%s AND tg_id=%s", (u.get("halaqa"), uid))
             db.upd_user(uid, halaqa=None)
             await halaqa_menu(chat_id, uid, mid)
+            return
+        # --- الدردشة والذاكرة
+        if data == "c:start":
+            await chats_start(chat_id, u, mid)
+            return
+        if data == "c:mem":
+            await memory_menu(chat_id, uid, mid)
+            return
+        if data == "c:forget":
+            db.mem_del(uid)
+            await memory_menu(chat_id, uid, mid)
+            return
+        if data == "c:new":
+            db.chat_clear(uid)
+            await tg.send_message(chat_id, "🔄 بدأنا محادثة جديدة. اسأل ما تحب.", chat_kb())
             return
         # --- الإعدادات
         if data == "s:menu":
@@ -1408,42 +1436,4 @@ async def halaqa_comp(chat_id, uid, mid):
         top = stats[0][3]
         tn = "أنت" if top["tg_id"] == uid else tg.esc(top["name"] or "عضو")
         txt += f"\n\n🌟 نجم الأسبوع: <b>{tn}</b>"
-    rows = [[tg.btn("🔄 تحديث", callback_data="h:comp"), tg.btn("👥 الحلقة", callback_data="h:menu")],
-            [tg.btn("🏠 القائمة", callback_data="m:menu")]]
-    if mid:
-        await tg.edit_message(chat_id, mid, txt, tg.kb(rows))
-    else:
-        await tg.send_message(chat_id, txt, tg.kb(rows))
-
-
-async def halaqa_rank(chat_id, uid, mid):
-    u = db.get_user(uid)
-    s = week_start()
-    rows = db.q("""SELECT h.id, h.name, COALESCE(SUM(e.points),0) AS pts, COUNT(DISTINCT m.tg_id) AS mem
-                   FROM halaqas h JOIN halaqa_members m ON m.halaqa=h.id
-                   LEFT JOIN events e ON e.tg_id=m.tg_id AND e.day>=%s
-                   GROUP BY h.id, h.name ORDER BY pts DESC, mem DESC""", (s,), fetch="all") or []
-    if not rows:
-        txt = ("📊 <b>ترتيب الحلقات</b>\n"
-               "ما فيه حلقات بعد هذا الأسبوع. أنشئ حلقة وادعُ أهلك وأصدقاءك!")
-    else:
-        lines = []
-        for i, r in enumerate(rows[:10], 1):
-            medal = ["🥇", "🥈", "🥉"][i - 1] if i <= 3 else f"{i}."
-            lines.append(f"{medal} {tg.esc(r['name'] or 'حلقة')} — {int(r['pts'])} نقطة • {int(r['mem'])} أعضاء")
-        txt = "📊 <b>ترتيب الحلقات هذا الأسبوع</b>\n" + "\n".join(lines)
-        own = next((i for i, r in enumerate(rows, 1) if r["id"] == u.get("halaqa")), None)
-        if own:
-            if own > 10:
-                r = rows[own - 1]
-                txt += f"\n\n👥 حلقتك: {tg.esc(r['name'] or '')} — المرتبة {own} ({int(r['pts'])} نقطة)"
-            else:
-                txt += f"\n\n👥 حلقتك في المرتبة {own}"
-        txt += f"\nمن أصل {len(rows)} حلقة"
-    kb = tg.kb([[tg.btn("🔄 تحديث", callback_data="h:rank"), tg.btn("👥 حلقتي", callback_data="h:menu")],
-                [tg.btn("🏠 القائمة", callback_data="m:menu")]])
-    if mid:
-        await tg.edit_message(chat_id, mid, txt, kb)
-    else:
-        await tg.send_message(chat_id, txt, kb)
-
+    rows = [[tg.btn("🔄 تحديث", cal
