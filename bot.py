@@ -1430,4 +1430,20 @@ async def halaqa_rank(chat_id, uid, mid):
         lines = []
         for i, r in enumerate(rows[:10], 1):
             medal = ["🥇", "🥈", "🥉"][i - 1] if i <= 3 else f"{i}."
-            lines.append(f"{medal} {tg.esc(r['name'] or 'حلقة')} — {int(r['pts'])} نقطة 
+            lines.append(f"{medal} {tg.esc(r['name'] or 'حلقة')} — {int(r['pts'])} نقطة • {int(r['mem'])} أعضاء")
+        txt = "📊 <b>ترتيب الحلقات هذا الأسبوع</b>\n" + "\n".join(lines)
+        own = next((i for i, r in enumerate(rows, 1) if r["id"] == u.get("halaqa")), None)
+        if own:
+            if own > 10:
+                r = rows[own - 1]
+                txt += f"\n\n👥 حلقتك: {tg.esc(r['name'] or '')} — المرتبة {own} ({int(r['pts'])} نقطة)"
+            else:
+                txt += f"\n\n👥 حلقتك في المرتبة {own}"
+        txt += f"\nمن أصل {len(rows)} حلقة"
+    kb = tg.kb([[tg.btn("🔄 تحديث", callback_data="h:rank"), tg.btn("👥 حلقتي", callback_data="h:menu")],
+                [tg.btn("🏠 القائمة", callback_data="m:menu")]])
+    if mid:
+        await tg.edit_message(chat_id, mid, txt, kb)
+    else:
+        await tg.send_message(chat_id, txt, kb)
+
