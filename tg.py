@@ -76,7 +76,13 @@ async def edit_message(chat_id, message_id, text, reply_markup=None, parse_mode=
     m = _mk(reply_markup)
     if m:
         data["reply_markup"] = m
-    return await api("editMessageText", data)
+    res = await api("editMessageText", data)
+    if isinstance(res, dict) and not res.get("ok"):
+        desc = str(res.get("description") or res.get("error") or "").lower()
+        if "not modified" not in desc:
+            # رسالة الصورة لا يمكن تحويل نصها إلى نص عادي: نرسل رسالة جديدة بدلاً منها
+            return await send_message(chat_id, text, reply_markup, parse_mode)
+    return res
 
 
 async def delete_message(chat_id, message_id):
@@ -93,6 +99,24 @@ async def send_audio(chat_id, audio_url, caption="", reply_markup=None):
     if m:
         data["reply_markup"] = m
     return await api("sendAudio", data, timeout=90)
+
+
+async def send_photo(chat_id, photo_url, caption="", reply_markup=None):
+    data = {"chat_id": chat_id, "photo": photo_url, "caption": (caption or "")[:1024],
+            "parse_mode": "HTML"}
+    m = _mk(reply_markup)
+    if m:
+        data["reply_markup"] = m
+    return await api("sendPhoto", data, timeout=90)
+
+
+async def send_photo_bytes(chat_id, png, caption="", reply_markup=None, filename="card.png"):
+    data = {"chat_id": chat_id, "caption": (caption or "")[:1024], "parse_mode": "HTML"}
+    m = _mk(reply_markup)
+    if m:
+        data["reply_markup"] = m
+    files = {"photo": (filename, png, "image/png")}
+    return await api("sendPhoto", data, files=files, timeout=120)
 
 
 async def send_chat_action(chat_id, action="typing"):

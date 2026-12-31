@@ -36,8 +36,17 @@ MODE = env("MODE", "webhook" if WEBHOOK_BASE else "polling")
 GEMINI_API_KEY = env("GEMINI_API_KEY")
 GEMINI_MODEL = env("GEMINI_MODEL", "gemini-2.5-flash-lite")
 
-RECITER_NAME = "مشاري العفاسي"
-AUDIO_URL = "https://cdn.islamic.network/quran/audio/128/ar.alafasy/{n}.mp3"
+RECITERS = {
+    "ar.alafasy": "مشاري العفاسي",
+    "ar.husary": "محمود خليل الحصري",
+    "ar.minshawi": "محمد صديق المنشاوي",
+}
+DEFAULT_RECITER = "ar.alafasy"
+RECITER_NAME = RECITERS[DEFAULT_RECITER]
+AUDIO_URL = "https://cdn.islamic.network/quran/audio/128/{reciter}/{n}.mp3"
+MUSHAF_THEME = "light"
+MUSHAF_PAGE_URL = "https://cdn.jsdelivr.net/gh/SakinaDevGroup/mushaf-madani-cdn@main/{theme}/p{page}.png"
+MUSHAF_PAGE_FALLBACK = "https://raw.githubusercontent.com/SakinaDevGroup/mushaf-madani-cdn/main/{theme}/p{page}.png"
 TAFSIR_URL = "https://api.alquran.cloud/v1/ayah/{n}/ar.muyassar"
 
 BRAND = "رفيق القرآن — من Creative Media"

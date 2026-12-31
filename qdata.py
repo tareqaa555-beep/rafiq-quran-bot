@@ -96,6 +96,19 @@ def khatma_pages(day_index, days):
     return a, b
 
 
+def pages_of(nums):
+    """أرقام صفحات المصحف (1..604) التي تقع فيها الآيات، بلا تكرار وبالترتيب."""
+    out = []
+    for n in nums or []:
+        a = BY_NUM.get(n)
+        if not a:
+            continue
+        pg = a.get("p")
+        if pg and pg not in out:
+            out.append(pg)
+    return out
+
+
 def page_ayahs(p):
     return [a["n"] for a in AYAT if a["p"] == p]
 

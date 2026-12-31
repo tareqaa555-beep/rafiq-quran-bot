@@ -73,5 +73,45 @@ def test_weak_list():
 
 def test_menus_build():
     k = bot.main_kb()
-    assert len(k["inline_keyboard"]) == 4
+    assert len(k["inline_keyboard"]) == 5
     assert bot.day_kb([1, 2])["inline_keyboard"]
+    cbs = [b.get("callback_data") for row in k["inline_keyboard"] for b in row]
+    assert "r:now" in cbs and "p:pair" in cbs and "w:day" in cbs
+
+
+def test_pages_of():
+    assert qdata.pages_of([]) == []
+    assert qdata.pages_of([1, 2]) == [1]
+    assert qdata.pages_of([1, 2, 3]) == [1]
+    p = qdata.pages_of(qdata.page_ayahs(50))
+    assert p == [50]
+    a, b = qdata.khatma_pages(0, 30)
+    nums = []
+    for pg in range(a, b + 1):
+        nums += qdata.page_ayahs(pg)
+    pp = qdata.pages_of(nums)
+    assert pp[0] == a and pp[-1] == b and pp == sorted(set(pp))
+
+
+def test_reciter_helpers():
+    assert bot.reciter_key({}) == "ar.alafasy"
+    assert bot.reciter_key({"reciter": "ar.husary"}) == "ar.husary"
+    assert bot.reciter_key({"reciter": "xx.bad"}) == "ar.alafasy"
+    assert "ar.husary" in bot.audio_url({"reciter": "ar.husary"}, 10)
+    assert bot.audio_url({}, 10).endswith("/ar.alafasy/10.mp3")
+    assert bot.reciter_name({}) == "مشاري العفاسي"
+
+
+def test_day_caption():
+    u = {"next_verse": 1, "per_day": 5}
+    cap = bot.day_caption(u, "📖 <b>ورد اليوم</b>", bot.day_nums(u))
+    assert "الفاتحة" in cap and "صفحة" in cap
+    assert len(cap) < 1000
+
+
+def test_achievement_card():
+    import card
+    png = card.make_card({"name": "طارق أحمد", "streak": 5, "best": 12, "points": 340,
+                          "next_verse": 51, "weak": [2, 7, 9]})
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    assert len(png) > 2000

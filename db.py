@@ -31,7 +31,20 @@ CREATE TABLE IF NOT EXISTS users(
   weak JSONB DEFAULT '[]'::jsonb,
   state TEXT,
   sdata JSONB DEFAULT '{}'::jsonb,
-  halaqa INT
+  halaqa INT,
+  reciter TEXT DEFAULT 'ar.alafasy',
+  partner BIGINT,
+  nudged DATE
+);
+CREATE TABLE IF NOT EXISTS reviews(
+  tg_id BIGINT, ayah INT, stage INT DEFAULT 1, due DATE, created DATE DEFAULT CURRENT_DATE,
+  PRIMARY KEY(tg_id, ayah)
+);
+CREATE TABLE IF NOT EXISTS mistakes(
+  tg_id BIGINT, ayah INT, cnt INT DEFAULT 0, last DATE, PRIMARY KEY(tg_id, ayah)
+);
+CREATE TABLE IF NOT EXISTS pair_codes(
+  code TEXT PRIMARY KEY, tg_id BIGINT, created TIMESTAMPTZ DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS events(
   tg_id BIGINT, day DATE, points INT DEFAULT 0, verses INT DEFAULT 0, khatma INT DEFAULT 0,
@@ -53,7 +66,13 @@ CREATE TABLE IF NOT EXISTS meta(
 
 COLS = {"name", "per_day", "next_verse", "hifz_rem", "hifz_last", "khatma_start", "khatma_days",
         "khatma_rem", "khatma_last", "points", "streak", "best", "last_done", "weak", "state",
-        "sdata", "halaqa"}
+        "sdata", "halaqa", "reciter", "partner", "nudged"}
+
+MIGRATIONS = [
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS reciter TEXT DEFAULT 'ar.alafasy'",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS partner BIGINT",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS nudged DATE",
+]
 
 
 def init():
@@ -63,6 +82,8 @@ def init():
                               kwargs={"autocommit": True})
     with pool.connection() as c:
         c.execute(SCHEMA)
+        for m in MIGRATIONS:
+            c.execute(m)
 
 
 def q(sql, args=(), fetch=None):

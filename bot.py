@@ -11,9 +11,27 @@ import db
 import qdata
 import tg
 
+try:
+    import card as cardmod
+except Exception:  # pragma: no cover
+    cardmod = None
+
 log = logging.getLogger("rafiq.bot")
 ADEN = timezone(timedelta(hours=3))
 CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def reciter_key(u):
+    r = (u or {}).get("reciter") or cfg.DEFAULT_RECITER
+    return r if r in cfg.RECITERS else cfg.DEFAULT_RECITER
+
+
+def reciter_name(u):
+    return cfg.RECITERS.get(reciter_key(u), "")
+
+
+def audio_url(u, n):
+    return cfg.AUDIO_URL.format(reciter=reciter_key(u), n=n)
 
 
 def now_ad():
@@ -42,8 +60,9 @@ def main_text(u):
 def main_kb():
     return tg.kb([
         [tg.btn("📖 ورد اليوم", callback_data="w:day"), tg.btn("🎯 تسميع", callback_data="t:0")],
-        [tg.btn("💡 تفسير وتدبر", callback_data="f:day"), tg.btn("🕋 ختمة", callback_data="k:day")],
-        [tg.btn("🏆 نقاطي", callback_data="p:me"), tg.btn("👥 حلقتي", callback_data="h:menu")],
+        [tg.btn("🔁 مراجعة", callback_data="r:now"), tg.btn("💡 تفسير وتدبر", callback_data="f:day")],
+        [tg.btn("🕋 ختمة", callback_data="k:day"), tg.btn("👥 حلقتي", callback_data="h:menu")],
+        [tg.btn("🤝 رفيق الحفظ", callback_data="p:pair"), tg.btn("🏆 نقاطي", callback_data="p:me")],
         [tg.btn("⚙️ الإعدادات", callback_data="s:menu")],
     ])
 
@@ -83,6 +102,68 @@ def day_kb(nums):
         rows.append([tg.btn("✅ قرأت وردي اليوم", callback_data="w:done")])
     rows.append([tg.btn("🏠 القائمة", callback_data="m:menu")])
     return tg.kb(rows)
+
+
+def day_caption(u, header, nums):
+    """نص مختصر تحت صورة صفحة المصحف."""
+    if not nums:
+        return header
+    a0, a1 = qdata.BY_NUM[nums[0]], qdata.BY_NUM[nums[-1]]
+    if a0["s"] == a1["s"]:
+        if a0["i"] == a1["i"]:
+            ref_txt = f"سورة {qdata.short_surah(a0['s'])} — الآية {a0['i']}"
+        else:
+            ref_txt = f"سورة {qdata.short_surah(a0['s'])} — الآيات {a0['i']}–{a1['i']}"
+    else:
+        ref_txt = (f"من سورة {qdata.short_surah(a0['s'])} ({a0['i']}) "
+                   f"إلى سورة {qdata.short_surah(a1['s'])} ({a1['i']})")
+    pages = qdata.pages_of(nums)
+    ptxt = ""
+    if len(pages) == 1:
+        ptxt = f" • صفحة {pages[0]}"
+    elif pages:
+        ptxt = f" • صفحات {pages[0]}–{pages[-1]}"
+    cap = (f"{header}\n📖 {tg.esc(ref_txt)}{ptxt}\n"
+           "من المصحف المدني بالرسم العثماني")
+    return cap[:1000]
+
+
+def page_urls(p):
+    return (cfg.MUSHAF_PAGE_URL.format(theme=cfg.MUSHAF_THEME, page=p),
+            cfg.MUSHAF_PAGE_FALLBACK.format(theme=cfg.MUSHAF_THEME, page=p))
+
+
+async def send_day(chat_id, u, header="📖 <b>ورد اليوم</b>", mid=None):
+    """يرسل ورد اليوم صور صفحات من المصحف (بالرسم العثماني)، وإلا نصاً."""
+    nums = day_nums(u)
+    kb = day_kb(nums)
+    if not nums:
+        txt = ("🎉 <b>ما بقي شيء من ورد الحفظ!</b>\n"
+               "أنت وصلت آخر آية في المصحف. شكراً لك، وبارك الله في حفظك.")
+        if mid:
+            await tg.edit_message(chat_id, mid, txt, main_kb())
+        else:
+            await tg.send_message(chat_id, txt, main_kb())
+        return
+    caption = day_caption(u, header, nums)
+    pages = qdata.pages_of(nums)
+    cap_left = True
+    if mid:
+        await tg.edit_message(chat_id, mid, caption)
+        cap_left = False
+    sent = 0
+    for i, pg in enumerate(pages):
+        last = i == len(pages) - 1
+        cap = caption if (cap_left and sent == 0) else ""
+        res = None
+        for url in page_urls(pg):
+            res = await tg.send_photo(chat_id, url, cap, kb if last else None)
+            if isinstance(res, dict) and res.get("ok"):
+                break
+        if isinstance(res, dict) and res.get("ok"):
+            sent += 1
+    if not sent:
+        await tg.send_message(chat_id, day_text(u, header=header), kb)
 
 
 def week_start(d=None):
@@ -150,6 +231,8 @@ async def on_msg(msg):
         payload = parts[1].strip() if len(parts) > 1 else ""
         if payload.startswith("h_"):
             await halaqa_join(chat_id, uid, payload[2:])
+        elif payload.startswith("p_"):
+            await pair_accept(chat_id, uid, payload[2:])
         await send_welcome(chat_id, u)
         return
     if text in ("/menu", "/help", "/start@"):
@@ -184,6 +267,8 @@ async def on_msg(msg):
         await halaqa_join(chat_id, uid, text)
     elif state == "surah":
         await surah_chosen(chat_id, u, text)
+    elif state == "pair_code":
+        await pair_accept(chat_id, uid, text)
     else:
         await tg.send_message(chat_id, main_text(u), main_kb())
 
@@ -192,12 +277,14 @@ async def send_welcome(chat_id, u):
     new = not (u.get("hifz_rem") or u.get("khatma_start"))
     txt = ("🕌 <b>رفيق القرآن</b>\n"
            "خويّك في حفظ كتاب الله وتلاوته.\n\n"
-           "• 📖 <b>ورد اليوم</b>: آيات قليلة تحفظها كل يوم مع صوت القارئ.\n"
+           "• 📖 <b>ورد اليوم</b>: صفحة من المصحف بالرسم العثماني كل يوم مع صوت القارئ.\n"
            "• 🎯 <b>تسميع</b>: أرسل تلاوتك صوتاً ونصححها لك.\n"
+           "• 🔁 <b>مراجعة</b>: جدول ذكي يراجع معك ما حفظته.\n"
            "• 💡 <b>تفسير وتدبر</b>: معنى آية اليوم والتفسير الميسر.\n"
            "• 🕋 <b>ختمة</b>: جدول 30 أو 60 يوماً.\n"
-           "• 🏆 <b>نقاط</b> وسلسلة أيام ولوحة صدارة.\n"
-           "• 👥 <b>حلقة</b>: اجتمعوا معاً وتصلكم تقارير التقدم.\n")
+           "• 🏆 <b>نقاط</b> وسلسلة أيام ولوحة صدارة وبطاقة إنجاز تشاركها.\n"
+           "• 👥 <b>حلقة</b>: اجتمعوا معاً وتصلكم تقارير التقدم.\n"
+           "• 🤝 <b>رفيق الحفظ</b>: اربط نفسك بصديق وشدوا بعض.\n")
     if new:
         txt += "\nابدأ بوردك اليومي من 📖 <b>ورد اليوم</b>."
     await tg.send_message(chat_id, txt, main_kb())
@@ -218,9 +305,22 @@ async def on_cb(cb):
         if data == "m:menu":
             await tg.edit_message(chat_id, mid, main_text(u), main_kb())
             return
+        # --- المراجعة
+        if data == "r:now":
+            await review_start(chat_id, uid, mid)
+            return
         # --- الورد
         if data == "w:day":
             await ask_plan(chat_id, u, mid)
+            return
+        if data.startswith("w:light:"):
+            try:
+                n = int(data.split(":")[2])
+            except Exception:
+                n = 3
+            db.upd_user(uid, per_day=n, nudged=today())
+            u["per_day"] = n
+            await send_day(chat_id, u, header="📖 <b>ورد خفيف اليوم</b>", mid=mid)
             return
         if data.startswith("w:pd:"):
             n = int(data.split(":")[2])
@@ -230,22 +330,23 @@ async def on_cb(cb):
             if sdata.get("onboard"):
                 await ask_reminder(chat_id, mid, "hifz")
             else:
-                await tg.edit_message(chat_id, mid, day_text(u), day_kb(day_nums(u)))
+                await send_day(chat_id, u, mid=mid)
             return
         if data.startswith("w:rem:"):
             val = data.split(":", 2)[2]
             db.upd_user(uid, hifz_rem=None if val == "off" else val)
             u["hifz_rem"] = None if val == "off" else val
             db.upd_user(uid, state=None, sdata={})
-            await tg.edit_message(chat_id, mid, day_text(u), day_kb(day_nums(u)))
+            await send_day(chat_id, u, mid=mid)
             return
         if data == "w:audio":
             nums = day_nums(u)
             await tg.send_chat_action(chat_id, "upload_audio")
+            rn = reciter_name(u)
             for n in nums[:10]:
                 a = qdata.BY_NUM[n]
-                await tg.send_audio(chat_id, cfg.AUDIO_URL.format(n=n),
-                                    caption=f"سورة {tg.esc(qdata.short_surah(a['s']))} — آية {a['i']} • {cfg.RECITER_NAME}")
+                await tg.send_audio(chat_id, audio_url(u, n),
+                                    caption=f"سورة {tg.esc(qdata.short_surah(a['s']))} — آية {a['i']} • {rn}")
             return
         if data == "w:done":
             await w_done(chat_id, uid)
@@ -323,8 +424,8 @@ async def on_cb(cb):
         if data.startswith("f:audio:"):
             n = int(data.split(":")[2])
             a = qdata.BY_NUM[n]
-            await tg.send_audio(chat_id, cfg.AUDIO_URL.format(n=n),
-                                caption=f"سورة {tg.esc(qdata.short_surah(a['s']))} — آية {a['i']} • {cfg.RECITER_NAME}")
+            await tg.send_audio(chat_id, audio_url(u, n),
+                                caption=f"سورة {tg.esc(qdata.short_surah(a['s']))} — آية {a['i']} • {reciter_name(u)}")
             return
         if data == "f:word":
             sdata = u.get("sdata") or {}
@@ -362,9 +463,36 @@ async def on_cb(cb):
         if data == "p:me":
             await points_show(chat_id, uid, mid)
             return
+        if data == "p:card":
+            await send_card(chat_id, uid)
+            return
+        # --- رفيق الحفظ
+        if data == "p:pair":
+            await pair_menu(chat_id, uid, mid)
+            return
+        if data == "p:invite":
+            await pair_invite(chat_id, u, mid)
+            return
+        if data == "p:code":
+            db.upd_user(uid, state="pair_code")
+            await tg.edit_message(chat_id, mid, "⌨️ اكتب رمز رفيقك (6 أحرف/أرقام) كما وصلك منه:",
+                                  tg.kb([[tg.btn("🏠 إلغاء", callback_data="m:menu")]]))
+            return
+        if data == "p:cheer":
+            await pair_cheer(chat_id, u)
+            return
+        if data == "p:unpair":
+            await pair_unpair(chat_id, u, mid)
+            return
         # --- الحلقة
         if data == "h:menu":
             await halaqa_menu(chat_id, uid, mid)
+            return
+        if data == "h:comp":
+            await halaqa_comp(chat_id, uid, mid)
+            return
+        if data == "h:rank":
+            await halaqa_rank(chat_id, uid, mid)
             return
         if data == "h:new":
             db.upd_user(uid, state="halaqa_name")
@@ -389,6 +517,16 @@ async def on_cb(cb):
             return
         # --- الإعدادات
         if data == "s:menu":
+            await settings_menu(chat_id, uid, mid)
+            return
+        if data == "s:rec":
+            await reciter_menu(chat_id, u, mid)
+            return
+        if data.startswith("s:rec:"):
+            key = data.split(":", 2)[2]
+            if key in cfg.RECITERS:
+                db.upd_user(uid, reciter=key)
+                u["reciter"] = key
             await settings_menu(chat_id, uid, mid)
             return
         if data == "s:perday":
@@ -424,11 +562,7 @@ async def ask_plan(chat_id, u, mid):
         else:
             await tg.send_message(chat_id, txt, tg.kb(rows))
         return
-    txt = day_text(u)
-    if mid:
-        await tg.edit_message(chat_id, mid, txt, day_kb(day_nums(u)))
-    else:
-        await tg.send_message(chat_id, txt, day_kb(day_nums(u)))
+    await send_day(chat_id, u, mid=mid)
 
 
 async def ask_reminder(chat_id, mid, kind):
@@ -463,6 +597,14 @@ async def w_done(chat_id, uid):
            f"🗺️ وصلت إلى: {tg.esc(qdata.ref(min(nxt, qdata.TOTAL)))}\n\n"
            "🎯 جرّب تسميعها الآن بصوتك، أو ارجع بكرة للورد الجديد.")
     await tg.send_message(chat_id, txt, tg.kb([[tg.btn("🎯 تسميع ورد اليوم", callback_data="t:0"), tg.btn("🏠 القائمة", callback_data="m:menu")]]))
+    if u.get("partner"):
+        try:
+            await tg.send_message(u["partner"],
+                                  f"✅ رفيقك {tg.esc(u.get('name') or 'حافظ')} أنهى ورد اليوم!\nشجّعه 👇",
+                                  tg.kb([[tg.btn("👏 شجّعه", callback_data="p:cheer"),
+                                          tg.btn("🤝 رفيقي", callback_data="p:pair")]]))
+        except Exception:
+            log.exception("partner notify failed")
 
 
 async def surah_chosen(chat_id, u, text):
@@ -480,7 +622,7 @@ async def surah_chosen(chat_id, u, text):
         await ask_reminder(chat_id, None, "hifz")
         return
     await tg.send_message(chat_id, f"📿 تمام، وردك يبدأ من سورة {tg.esc(qdata.short_surah(sn))}.", main_kb())
-    await tg.send_message(chat_id, day_text(u), day_kb(day_nums(u)))
+    await send_day(chat_id, u)
 
 
 # ---------- التسميع ----------
@@ -496,7 +638,8 @@ async def t_show(chat_id, uid, sdata, mid):
     ws = a["t"].split()
     hint = " ".join(ws[:max(1, min(4, len(ws)))])
     db.upd_user(uid, state="tasmi", sdata=sdata)
-    txt = (f"🎯 <b>تسميع</b> ({i + 1} من {len(q)})\n"
+    head = "🔁 <b>مراجعة</b>" if sdata.get("rev") else "🎯 <b>تسميع</b>"
+    txt = (f"{head} ({i + 1} من {len(q)})\n"
            f"سورة {tg.esc(qdata.short_surah(a['s']))} — آية {a['i']}\n\n"
            f"أول الكلمات: ﴿{tg.esc(hint)} …﴾\n\n"
            "🎙️ أرسل تلاوتك رسالة صوتية، أو اكتب الآية كتابةً.\n"
@@ -594,6 +737,15 @@ async def tasmi_result(chat_id, uid, n, sdata, passed, score, wrong, note):
             head += f"\nأخطأت في: {wl}"
         if note:
             head += f"\n{tg.esc(note)}"
+    try:
+        if passed:
+            review_on_pass(uid, n)
+            mistake_on(uid, n, True)
+        else:
+            review_on_fail(uid, n)
+            mistake_on(uid, n, False)
+    except Exception:
+        log.exception("review bookkeeping failed")
     full = f"<b>سورة {tg.esc(qdata.short_surah(a['s']))} — آية {a['i']}</b>\n﴿{tg.esc(a['t'])}﴾"
     db.upd_user(uid, sdata=sdata)
     q = sdata.get("q") or []
@@ -611,7 +763,22 @@ async def tasmi_result(chat_id, uid, n, sdata, passed, score, wrong, note):
 async def t_finish(chat_id, uid, sdata):
     passed = sdata.get("pass") or 0
     q = sdata.get("q") or []
+    rev = bool(sdata.get("rev"))
     db.upd_user(uid, state=None, sdata={})
+    if rev:
+        if passed:
+            u = db.get_user(uid)
+            streak, pts = touch_done(u, 5 * passed)
+            await tg.send_message(chat_id,
+                                  f"🔁 <b>انتهت المراجعة</b>\nأتقنت {passed} من {len(q)} آية.\n"
+                                  f"🔥 سلسلتك: {streak} يوم  •  +{pts} نقطة\n\n"
+                                  "بارك الله في حفظك، ونراك في مراجعة الغد.",
+                                  main_kb())
+        else:
+            await tg.send_message(chat_id,
+                                  "انتهت المراجعة. لا بأس، الآيات التي تعثرت فيها تعود لك بعد ٣ أيام 🌿",
+                                  main_kb())
+        return
     if passed:
         u = db.get_user(uid)
         pts = 15 * passed + (10 if passed >= len(q) and q else 0)
@@ -737,10 +904,12 @@ async def points_show(chat_id, uid, mid):
            f"🎯 للمراجعة: {len(u.get('weak') or [])} آية\n"
            f"🕋 الختمة: {kline}\n\n"
            f"<b>لوحة الصدارة — هذا الأسبوع</b>\n" + "\n".join(lines))
+    rows = [[tg.btn("🖼️ بطاقة إنجاز", callback_data="p:card")],
+            [tg.btn("🔄 تحديث", callback_data="p:me"), tg.btn("🏠 القائمة", callback_data="m:menu")]]
     if mid:
-        await tg.edit_message(chat_id, mid, txt, tg.kb([[tg.btn("🔄 تحديث", callback_data="p:me"), tg.btn("🏠 القائمة", callback_data="m:menu")]]))
+        await tg.edit_message(chat_id, mid, txt, tg.kb(rows))
     else:
-        await tg.send_message(chat_id, txt, tg.kb([[tg.btn("🏠 القائمة", callback_data="m:menu")]]))
+        await tg.send_message(chat_id, txt, tg.kb(rows))
 
 
 # ---------- الحلقات ----------
@@ -780,6 +949,7 @@ async def halaqa_menu(chat_id, uid, mid):
         txt = ("👥 <b>حلقتي</b>\nاجتمع مع أهلك أو أصدقائك على الحفظ.\n"
                f"حتى {cfg.MAX_HALAQA} أعضاء، ويصلكم تقرير كل خميس بتقدم كل واحد.")
         rows = [[tg.btn("➕ إنشاء حلقة", callback_data="h:new"), tg.btn("🔗 انضم برمز", callback_data="h:join")],
+                [tg.btn("📊 ترتيب الحلقات", callback_data="h:rank")],
                 [tg.btn("🏠 القائمة", callback_data="m:menu")]]
         if mid:
             await tg.edit_message(chat_id, mid, txt, tg.kb(rows))
@@ -802,9 +972,9 @@ async def halaqa_menu(chat_id, uid, mid):
     txt = (f"👥 <b>{tg.esc(h['name'])}</b> ({len(mem)}/{cfg.MAX_HALAQA})\n"
            f"الرمز: <code>{h['code']}</code>\n\n"
            f"<b>تقدم هذا الأسبوع</b>\n" + "\n".join(lines))
-    rows = [[tg.btn("🔗 رابط الدعوة", callback_data="h:link")],
-            [tg.btn("🔄 تحديث", callback_data="h:menu"), tg.btn("🚪 مغادرة", callback_data="h:leave")],
-            [tg.btn("🏠 القائمة", callback_data="m:menu")]]
+    rows = [[tg.btn("🏅 تقييم الأعضاء", callback_data="h:comp"), tg.btn("📊 ترتيب الحلقات", callback_data="h:rank")],
+            [tg.btn("🔗 رابط الدعوة", callback_data="h:link"), tg.btn("🔄 تحديث", callback_data="h:menu")],
+            [tg.btn("🚪 مغادرة", callback_data="h:leave"), tg.btn("🏠 القائمة", callback_data="m:menu")]]
     if mid:
         await tg.edit_message(chat_id, mid, txt, tg.kb(rows))
     else:
@@ -847,11 +1017,13 @@ async def settings_menu(chat_id, uid, mid):
     krem = u.get("khatma_rem") or "بدون"
     txt = (f"⚙️ <b>إعداداتك</b>\n"
            f"📖 ورد الحفظ اليومي: {u.get('per_day') or 5} آيات\n"
+           f"🎙️ القارئ: {reciter_name(u)}\n"
            f"⏰ تذكير الورد: {rem}\n"
            f"🕋 تذكير الختمة: {krem}\n"
            f"🗺️ تبدأ الورد من: {tg.esc(qdata.ref(min(u.get('next_verse') or 1, qdata.TOTAL)))}")
-    rows = [[tg.btn("📖 عدد الآيات", callback_data="s:perday"), tg.btn("⏰ تذكير الورد", callback_data="s:rem")],
-            [tg.btn("📿 أبدأ من سورة", callback_data="s:surah"), tg.btn("🕋 تذكير الختمة", callback_data="k:askrem")],
+    rows = [[tg.btn("📖 عدد الآيات", callback_data="s:perday"), tg.btn("🎙️ القارئ", callback_data="s:rec")],
+            [tg.btn("⏰ تذكير الورد", callback_data="s:rem"), tg.btn("📿 أبدأ من سورة", callback_data="s:surah")],
+            [tg.btn("🕋 تذكير الختمة", callback_data="k:askrem")],
             [tg.btn("🏠 القائمة", callback_data="m:menu")]]
     if mid:
         await tg.edit_message(chat_id, mid, txt, tg.kb(rows))
@@ -869,8 +1041,7 @@ async def cron_minute():
     for u in users:
         try:
             if u.get("hifz_rem") == hm_now and u.get("hifz_last") != t and (u.get("next_verse") or 1) <= qdata.TOTAL:
-                txt = day_text(u, header="⏰ <b>حان وقت ورد اليوم</b>")
-                await tg.send_message(u["tg_id"], txt, day_kb(day_nums(u)))
+                await send_day(u["tg_id"], u, header="⏰ <b>حان وقت ورد اليوم</b>")
             if u.get("khatma_rem") == hm_now and u.get("khatma_start") and u.get("khatma_last") != t:
                 days = u.get("khatma_days") or 30
                 d_idx = (t - u["khatma_start"]).days
@@ -881,6 +1052,57 @@ async def cron_minute():
                                           tg.kb([[tg.btn("✅ قرأت اليوم", callback_data="k:done")]]))
         except Exception:
             log.exception("reminder failed for %s", u.get("tg_id"))
+    now = now_ad()
+    await review_nudge_cron(t, now)
+    await gentle_nudge_cron(t, now)
+
+
+async def review_nudge_cron(t, now):
+    """تنبيه مراجعة مرة واحدة يومياً بعد 9 صباحاً لمن عنده آيات مستحقة."""
+    try:
+        if now.hour < 9:
+            return
+        key = t.isoformat()
+        if db.meta_get("last_review_nudge") == key:
+            return
+        db.meta_set("last_review_nudge", key)
+        rows = db.q("SELECT tg_id, COUNT(*) AS c FROM reviews WHERE due <= %s GROUP BY tg_id",
+                    (t,), fetch="all") or []
+        for r in rows:
+            try:
+                await tg.send_message(r["tg_id"],
+                                      f"🔁 <b>مراجعة اليوم</b>\nعندك {r['c']} آية مستحقة للمراجعة.\n"
+                                      "مراجعة ٥ دقائق تثبّت الحفظ بإذن الله.",
+                                      tg.kb([[tg.btn("🔁 ابدأ المراجعة", callback_data="r:now")],
+                                             [tg.btn("🏠 القائمة", callback_data="m:menu")]]))
+            except Exception:
+                log.exception("review nudge failed for %s", r.get("tg_id"))
+    except Exception:
+        log.exception("review nudge cron failed")
+
+
+async def gentle_nudge_cron(t, now):
+    """رسالة لطيفة عند الساعة 10 صباحاً لمن غاب عن ورده يومين أو أكثر."""
+    try:
+        if now.hour != 10:
+            return
+        rows = db.q("SELECT * FROM users WHERE hifz_last IS NOT NULL AND hifz_last <= %s "
+                    "AND (nudged IS NULL OR nudged <> %s)",
+                    (t - timedelta(days=2), t), fetch="all") or []
+        for u in rows:
+            try:
+                db.upd_user(u["tg_id"], nudged=t)
+                days = (t - u["hifz_last"]).days
+                nm = tg.esc(u.get("name") or "")
+                txt = (f"🌿 <b>مرحباً {nm}</b>\nصار {days} يوم من آخر ورد حفظ.\n"
+                       "ما فيها مشكلة، نبدأ خفيف: ٣ آيات بس اليوم تكسر الغيبة.")
+                await tg.send_message(u["tg_id"], txt,
+                                      tg.kb([[tg.btn("📖 ورد خفيف (٣ آيات)", callback_data="w:light:3")],
+                                             [tg.btn("🏠 القائمة", callback_data="m:menu")]]))
+            except Exception:
+                log.exception("gentle nudge failed for %s", u.get("tg_id"))
+    except Exception:
+        log.exception("gentle nudge cron failed")
 
 
 async def weekly_halaqa_reports(force=False):
@@ -910,6 +1132,14 @@ async def weekly_halaqa_reports(force=False):
         txt = f"📊 <b>تقرير حلقة «{tg.esc(h['name'])}» الأسبوعي</b>\n" + "\n".join(lines)
         if top:
             txt += f"\n\n🌟 الأكثر اجتهاداً: <b>{tg.esc(top)}</b>"
+        mrows = db.q("""SELECT mk.ayah, SUM(mk.cnt) AS total
+                        FROM mistakes mk JOIN halaqa_members m ON m.tg_id=mk.tg_id
+                        WHERE m.halaqa=%s AND mk.last>=%s AND mk.cnt>0
+                        GROUP BY mk.ayah ORDER BY total DESC LIMIT 4""",
+                     (h["id"], s), fetch="all") or []
+        if mrows:
+            txt += "\n\n🔁 <b>أكثر الأخطاء تكراراً</b>\n" + "\n".join(
+                f"• {tg.esc(qdata.ref(r['ayah']))} — {int(r['total'])} مرة" for r in mrows)
         for m in mem:
             try:
                 await tg.send_message(m["tg_id"], txt)
@@ -918,3 +1148,286 @@ async def weekly_halaqa_reports(force=False):
                 pass
     db.meta_set("last_halaqa_report", key)
     return sent
+
+# ---------- المراجعة الذكية ----------
+
+def review_on_pass(uid, n):
+    r = db.q("SELECT stage FROM reviews WHERE tg_id=%s AND ayah=%s", (uid, n), fetch="one")
+    if not r:
+        return
+    if int(r.get("stage") or 1) >= 2:
+        db.q("DELETE FROM reviews WHERE tg_id=%s AND ayah=%s", (uid, n))
+    else:
+        db.q("UPDATE reviews SET stage=2, due=%s WHERE tg_id=%s AND ayah=%s",
+             (today() + timedelta(days=7), uid, n))
+
+
+def review_on_fail(uid, n):
+    db.q("""INSERT INTO reviews(tg_id, ayah, stage, due) VALUES (%s,%s,1,%s)
+            ON CONFLICT (tg_id, ayah) DO UPDATE SET stage=1, due=EXCLUDED.due""",
+         (uid, n, today() + timedelta(days=3)))
+
+
+def mistake_on(uid, n, passed):
+    if passed:
+        db.q("UPDATE mistakes SET cnt=GREATEST(cnt-1, 0) WHERE tg_id=%s AND ayah=%s", (uid, n))
+    else:
+        db.q("""INSERT INTO mistakes(tg_id, ayah, cnt, last) VALUES (%s,%s,1,%s)
+                ON CONFLICT (tg_id, ayah) DO UPDATE SET cnt=mistakes.cnt+1, last=EXCLUDED.last""",
+             (uid, n, today()))
+
+
+async def review_start(chat_id, uid, mid):
+    t = today()
+    rows = db.q("SELECT ayah FROM reviews WHERE tg_id=%s AND due <= %s ORDER BY due, ayah LIMIT 5",
+                (uid, t), fetch="all") or []
+    if not rows:
+        txt = ("✅ <b>ما عليك مراجعة اليوم</b>\n"
+               "ما عندك آيات مستحقة للمراجعة. كل ما يتعثر فيه تسميعك يرجع لك هنا تلقائياً.")
+        kb = tg.kb([[tg.btn("🎯 تسميع", callback_data="t:0")], [tg.btn("🏠 القائمة", callback_data="m:menu")]])
+        if mid:
+            await tg.edit_message(chat_id, mid, txt, kb)
+        else:
+            await tg.send_message(chat_id, txt, kb)
+        return
+    q = [r["ayah"] for r in rows]
+    sdata = {"q": q, "i": 0, "pass": 0, "rev": True}
+    await t_show(chat_id, uid, sdata, mid)
+
+
+def week_stats(uid):
+    s = week_start()
+    ev = db.q("SELECT COALESCE(SUM(points),0) AS p, COALESCE(SUM(verses),0) AS v, COUNT(*) AS d "
+              "FROM events WHERE tg_id=%s AND day>=%s", (uid, s), fetch="one") or {}
+    return int(ev.get("p") or 0), int(ev.get("v") or 0), int(ev.get("d") or 0)
+
+
+# ---------- رفيق الحفظ ----------
+
+def gen_pair_code():
+    for _ in range(20):
+        code = "".join(secrets.choice(CODE_CHARS) for _ in range(6))
+        if not db.q("SELECT 1 FROM pair_codes WHERE code=%s", (code,), fetch="one"):
+            return code
+    return secrets.token_hex(3).upper()
+
+
+async def pair_menu(chat_id, uid, mid):
+    u = db.get_user(uid)
+    pid = u.get("partner")
+    if pid:
+        p = db.get_user(pid)
+        mp, mv, md = week_stats(uid)
+        pp, pv, pd_ = week_stats(pid)
+        pn = tg.esc((p or {}).get("name") or "رفيقك")
+        if mp > pp:
+            verdict = "🌟 أنت متقدم هذا الأسبوع — استمر!"
+        elif pp > mp:
+            verdict = f"💪 {pn} متقدم عليك — سبقه بالخير!"
+        else:
+            verdict = "🤝 متعادلون! شدوا بعض."
+        txt = (f"🤝 <b>رفيق الحفظ</b>\n"
+               f"رفيقك: <b>{pn}</b>\n\n"
+               f"<b>تقدمكم هذا الأسبوع</b>\n"
+               f"• أنت: {mp} نقطة • {mv} آية • {md} يوم\n"
+               f"• {pn}: {pp} نقطة • {pv} آية • {pd_} يوم\n\n"
+               f"{verdict}")
+        rows = [[tg.btn("👏 شجّعه", callback_data="p:cheer")],
+                [tg.btn("🔄 تحديث", callback_data="p:pair"), tg.btn("❌ فك الارتباط", callback_data="p:unpair")],
+                [tg.btn("🏠 القائمة", callback_data="m:menu")]]
+    else:
+        txt = ("🤝 <b>رفيق الحفظ</b>\n"
+               "اربط نفسك بصديق أو أخ أو زوجة، وتشوفون تقدم بعض كل أسبوع، وتشجعون بعض.\n\n"
+               "• 🔗 أرسل رابط دعوة لرفيقك\n"
+               "• ⌨️ أو أدخل رمز رفيقك")
+        rows = [[tg.btn("🔗 رابط دعوة رفيق", callback_data="p:invite"),
+                 tg.btn("⌨️ أدخل رمز رفيق", callback_data="p:code")],
+                [tg.btn("🏠 القائمة", callback_data="m:menu")]]
+    if mid:
+        await tg.edit_message(chat_id, mid, txt, tg.kb(rows))
+    else:
+        await tg.send_message(chat_id, txt, tg.kb(rows))
+
+
+async def pair_invite(chat_id, u, mid):
+    uid = u["tg_id"]
+    if u.get("partner"):
+        await pair_menu(chat_id, uid, mid)
+        return
+    code = gen_pair_code()
+    db.q("DELETE FROM pair_codes WHERE tg_id=%s", (uid,))
+    db.q("INSERT INTO pair_codes(code, tg_id) VALUES (%s,%s)", (code, uid))
+    link = f"https://t.me/{cfg.BOT_USERNAME}?start=p_{code}"
+    txt = (f"🔗 <b>دعوة رفيق الحفظ</b>\n"
+           f"أرسل هذا الرابط لصديقك:\n{link}\n\n"
+           f"أو أرسل له الرمز: <code>{code}</code>\n"
+           "فإذا فتحه أو أدخله، صرتما رفيقين تلقائياً.")
+    rows = [[tg.btn("🔄 رمز جديد", callback_data="p:invite"), tg.btn("🏠 القائمة", callback_data="m:menu")]]
+    if mid:
+        await tg.edit_message(chat_id, mid, txt, tg.kb(rows))
+    else:
+        await tg.send_message(chat_id, txt, tg.kb(rows))
+
+
+async def pair_accept(chat_id, uid, code):
+    code = (code or "").strip().upper()
+    row = db.q("SELECT tg_id FROM pair_codes WHERE code=%s", (code,), fetch="one")
+    if not row:
+        db.upd_user(uid, state=None)
+        await tg.send_message(chat_id, "❌ ما لقيت رمز رفيق بهذا الرمز. تأكد منه وجرّب مرة ثانية.", main_kb())
+        return
+    owner = row["tg_id"]
+    u = db.get_user(uid)
+    db.upd_user(uid, state=None)
+    if owner == uid:
+        await tg.send_message(chat_id, "هذا رمزك أنت! أرسله لرفيقك وهو يدخله عند نفسه.", main_kb())
+        return
+    other = db.get_user(owner)
+    if u.get("partner") == owner:
+        await tg.send_message(chat_id, "أنتما رفيقان بالفعل 🤝", main_kb())
+        return
+    if u.get("partner"):
+        await tg.send_message(chat_id, "أنت مرتبط برفيق حالياً. افك الارتباط أولاً من 🤝 رفيق الحفظ.", main_kb())
+        return
+    if other.get("partner"):
+        await tg.send_message(chat_id, "صاحب الرمز مرتبط برفيق حالياً، ما نقدر نربطك به.", main_kb())
+        return
+    db.upd_user(uid, partner=owner)
+    db.upd_user(owner, partner=uid)
+    db.q("DELETE FROM pair_codes WHERE code=%s OR tg_id IN (%s, %s)", (code, uid, owner))
+    my = u.get("name") or "رفيقك"
+    oth = other.get("name") or "رفيقك"
+    await tg.send_message(chat_id,
+                          f"🤝 <b>تم!</b> صرت أنت و{tg.esc(oth)} رفيقَي حفظ.\n"
+                          "تابعوا تقدمكم من 🤝 رفيق الحفظ وشجعوا بعض.",
+                          tg.kb([[tg.btn("🤝 رفيقي", callback_data="p:pair")],
+                                 [tg.btn("🏠 القائمة", callback_data="m:menu")]]))
+    try:
+        await tg.send_message(owner,
+                              f"🤝 <b>{tg.esc(my)}</b> قبل دعوتك وصار رفيق الحفظ معك!\n"
+                              "تابعوا تقدمكم وشجعوا بعض.",
+                              tg.kb([[tg.btn("🤝 رفيقي", callback_data="p:pair")]]))
+    except Exception:
+        log.exception("pair notify failed")
+
+
+async def pair_cheer(chat_id, u):
+    pid = u.get("partner")
+    if not pid:
+        await tg.send_message(chat_id, "ما عندك رفيق حفظ بعد. اربط واحد من 🤝 رفيق الحفظ.",
+                              tg.kb([[tg.btn("🤝 رفيق الحفظ", callback_data="p:pair")]]))
+        return
+    p = db.get_user(pid)
+    pname = (p or {}).get("name") or ""
+    try:
+        await tg.send_message(pid,
+                              f"👏 <b>تشجيع من رفيقك</b>\n{tg.esc(u.get('name') or 'رفيقك')} يقول لك: أحسنت! استمر على وردك 🌿",
+                              tg.kb([[tg.btn("👏 شجّعه بالمثل", callback_data="p:cheer")]]))
+    except Exception:
+        log.exception("pair cheer failed")
+    to_txt = f" إلى {tg.esc(pname)}" if pname else ""
+    await tg.send_message(chat_id, f"✅ وصّلنا تشجيعك{to_txt}.", main_kb())
+
+
+async def pair_unpair(chat_id, u, mid):
+    uid = u["tg_id"]
+    pid = u.get("partner")
+    db.upd_user(uid, partner=None)
+    if pid:
+        db.upd_user(pid, partner=None)
+        try:
+            await tg.send_message(pid,
+                                  f"فك {tg.esc(u.get('name') or 'رفيقك')} ارتباط رفيق الحفظ. "
+                                  "تقدر تربط رفيقاً جديداً من 🤝 رفيق الحفظ.",
+                                  tg.kb([[tg.btn("🤝 رفيق الحفظ", callback_data="p:pair")]]))
+        except Exception:
+            log.exception("unpair notify failed")
+    await pair_menu(chat_id, uid, mid)
+
+
+# ---------- بطاقة الإنجاز والقارئ ----------
+
+async def send_card(chat_id, uid):
+    u = db.get_user(uid)
+    if cardmod is None:
+        await tg.send_message(chat_id, "ما قدرت أجهز البطاقة الآن، جرّب بعد شوي.", main_kb())
+        return
+    try:
+        png = cardmod.make_card(u)
+    except Exception:
+        log.exception("card build failed")
+        await tg.send_message(chat_id, "ما قدرت أجهز البطاقة الآن، جرّب بعد شوي.", main_kb())
+        return
+    await tg.send_chat_action(chat_id, "upload_photo")
+    await tg.send_photo_bytes(chat_id, png,
+                              caption=f"🖼️ بطاقة إنجاز {tg.esc(u.get('name') or '')}\nشاركها مع أهلك وأصدقائك 🌿",
+                              reply_markup=main_kb())
+
+
+async def reciter_menu(chat_id, u, mid):
+    cur = reciter_key(u)
+    rows = []
+    for k, n in cfg.RECITERS.items():
+        mark = "✅ " if k == cur else ""
+        rows.append([tg.btn(f"{mark}🎙️ {n}", callback_data=f"s:rec:{k}")])
+    rows.append([tg.btn("🏠 رجوع", callback_data="s:menu")])
+    txt = "🎙️ <b>اختر القارئ</b>\nيُستخدم في تلاوة الورد والآيات."
+    if mid:
+        await tg.edit_message(chat_id, mid, txt, tg.kb(rows))
+    else:
+        await tg.send_message(chat_id, txt, tg.kb(rows))
+
+
+# ---------- تقييم الحلقة وترتيب الحلقات ----------
+
+async def halaqa_comp(chat_id, uid, mid):
+    u = db.get_user(uid)
+    hid = u.get("halaqa")
+    if not hid:
+        await halaqa_menu(chat_id, uid, mid)
+        return
+    h = db.q("SELECT * FROM halaqas WHERE id=%s", (hid,), fetch="one")
+    if not h:
+        db.upd_user(uid, halaqa=None)
+        await halaqa_menu(chat_id, uid, mid)
+        return
+    mem = db.q("SELECT m.tg_id, u.name FROM halaqa_members m JOIN users u ON u.tg_id=m.tg_id WHERE m.halaqa=%s",
+               (hid,), fetch="all") or []
+    stats = []
+    for m in mem:
+        p, v, d = week_stats(m["tg_id"])
+        stats.append((p, v, d, m))
+    stats.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+    lines = []
+    for i, (p, v, d, m) in enumerate(stats, 1):
+        nm = "أنت" if m["tg_id"] == uid else tg.esc(m["name"] or "عضو")
+        medal = ["🥇", "🥈", "🥉"][i - 1] if i <= 3 else f"{i}."
+        lines.append(f"{medal} {nm} — {p} نقطة • {v} آية • {d} يوم")
+    txt = f"🏅 <b>تقييم أعضاء «{tg.esc(h['name'])}» — هذا الأسبوع</b>\n" + "\n".join(lines)
+    if stats and stats[0][0] > 0:
+        top = stats[0][3]
+        tn = "أنت" if top["tg_id"] == uid else tg.esc(top["name"] or "عضو")
+        txt += f"\n\n🌟 نجم الأسبوع: <b>{tn}</b>"
+    rows = [[tg.btn("🔄 تحديث", callback_data="h:comp"), tg.btn("👥 الحلقة", callback_data="h:menu")],
+            [tg.btn("🏠 القائمة", callback_data="m:menu")]]
+    if mid:
+        await tg.edit_message(chat_id, mid, txt, tg.kb(rows))
+    else:
+        await tg.send_message(chat_id, txt, tg.kb(rows))
+
+
+async def halaqa_rank(chat_id, uid, mid):
+    u = db.get_user(uid)
+    s = week_start()
+    rows = db.q("""SELECT h.id, h.name, COALESCE(SUM(e.points),0) AS pts, COUNT(DISTINCT m.tg_id) AS mem
+                   FROM halaqas h JOIN halaqa_members m ON m.halaqa=h.id
+                   LEFT JOIN events e ON e.tg_id=m.tg_id AND e.day>=%s
+                   GROUP BY h.id, h.name ORDER BY pts DESC, mem DESC""", (s,), fetch="all") or []
+    if not rows:
+        txt = ("📊 <b>ترتيب الحلقات</b>\n"
+               "ما فيه حلقات بعد هذا الأسبوع. أنشئ حلقة وادعُ أهلك وأصدقاءك!")
+    else:
+        lines = []
+        for i, r in enumerate(rows[:10], 1):
+            medal = ["🥇", "🥈", "🥉"][i - 1] if i <= 3 else f"{i}."
+            lines.append(f"{medal} {tg.esc(r['name'] or 'حلقة')} — {int(r['pts'])} نقطة 
