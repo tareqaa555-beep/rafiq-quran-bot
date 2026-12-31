@@ -115,3 +115,5 @@ def test_achievement_card():
                           "next_verse": 51, "weak": [2, 7, 9]})
     assert png[:8] == b"\x89PNG\r\n\x1a\n"
     assert len(png) > 2000
+    # التشكيل والاتجاه مطبّقان فعلاً (النص يخرج بترتيب بصري مختلف عن المنطقي)
+    assert card._shape("سلام") != "سلام"

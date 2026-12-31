@@ -38,7 +38,11 @@ def _shape(text):
 
 
 def _font(size):
-    return ImageFont.truetype(str(FONT_PATH), size)
+    # BASIC: نتولى نحن تشكيل الحروف واتجاه النص (reshaper + bidi)، حتى لا يعيد Pillow ترتيبه
+    try:
+        return ImageFont.truetype(str(FONT_PATH), size, layout_engine=ImageFont.Layout.BASIC)
+    except Exception:
+        return ImageFont.truetype(str(FONT_PATH), size)
 
 
 def _center(draw, y, text, size, fill):
