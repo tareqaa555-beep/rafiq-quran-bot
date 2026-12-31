@@ -5,17 +5,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: python preview_card.py
-      - run: |
-          git config user.email bot@example.com
-          git config user.name bot
-          git checkout -B card-preview
-          git add -f card-preview.png
-          git commit -m "card preview" || true
-          git push -f origin card-preview
+      - uses: actions/upload-artifact@v4
+        with:
+          name: card-preview
+          path: card-preview.png
