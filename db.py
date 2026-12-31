@@ -62,6 +62,13 @@ CREATE TABLE IF NOT EXISTS tafsir(
 CREATE TABLE IF NOT EXISTS meta(
   k TEXT PRIMARY KEY, v TEXT
 );
+CREATE TABLE IF NOT EXISTS chat_msgs(
+  id SERIAL PRIMARY KEY, tg_id BIGINT, role TEXT, text TEXT, at TIMESTAMPTZ DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS chat_msgs_tg ON chat_msgs(tg_id, id);
+CREATE TABLE IF NOT EXISTS memories(
+  tg_id BIGINT, k TEXT, v TEXT, at TIMESTAMPTZ DEFAULT now(), PRIMARY KEY(tg_id, k)
+);
 """
 
 COLS = {"name", "per_day", "next_verse", "hifz_rem", "hifz_last", "khatma_start", "khatma_days",
@@ -141,3 +148,36 @@ def meta_get(k):
 
 def meta_set(k, v):
     q("INSERT INTO meta(k,v) VALUES (%s,%s) ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", (k, str(v)))
+
+
+# ---------- الدردشة والذاكرة ----------
+
+def chat_add(tg_id, role, text):
+    q("INSERT INTO chat_msgs(tg_id, role, text) VALUES (%s,%s,%s)", (tg_id, role, (text or "")[:4000]))
+    q("DELETE FROM chat_msgs WHERE tg_id=%s AND id NOT IN (SELECT id FROM chat_msgs WHERE tg_id=%s ORDER BY id DESC LIMIT 60)",
+      (tg_id, tg_id))
+
+
+def chat_recent(tg_id, limit=12):
+    rows = q("SELECT role, text FROM chat_msgs WHERE tg_id=%s ORDER BY id DESC LIMIT %s",
+             (tg_id, limit), fetch="all") or []
+    return list(reversed(rows))
+
+
+def chat_clear(tg_id):
+    q("DELETE FROM chat_msgs WHERE tg_id=%s", (tg_id,))
+
+
+def mem_list(tg_id):
+    return q("SELECT k, v FROM memories WHERE tg_id=%s ORDER BY at DESC", (tg_id,), fetch="all") or []
+
+
+def mem_set(tg_id, k, v):
+    q("INSERT INTO memories(tg_id,k,v,at) VALUES (%s,%s,%s,now()) ON CONFLICT (tg_id,k) DO UPDATE SET v=EXCLUDED.v, at=now()",
+      (tg_id, (k or "")[:60], (v or "")[:400]))
+
+
+def mem_del(tg_id, k=None):
+    if k:
+        return q("DELETE FROM memories WHERE tg_id=%s AND k=%s", (tg_id, k))
+    return q("DELETE FROM memories WHERE tg_id=%s", (tg_id,))
