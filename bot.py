@@ -1437,3 +1437,220 @@ async def halaqa_comp(chat_id, uid, mid):
         tn = "أنت" if top["tg_id"] == uid else tg.esc(top["name"] or "عضو")
         txt += f"\n\n🌟 نجم الأسبوع: <b>{tn}</b>"
     rows = [[tg.btn("🔄 تحديث", cal
+
+# ---------- الدردشة والذاكرة ----------
+
+CHAT_SYSTEM = (
+    "أنت «رفيق القرآن»، رفيق لطيف في بوت «رفيق القرآن» (من Creative Media) يساعد الناس على حفظ القرآن وتلاوته وفهمه.\n"
+    "أجب بالعربية الفصحى المبسطة، بلطف واختصار (عادة ٢-٥ أسطر، وأكثر إن طلب شرحاً). خاطبه باسمه إن عرفته.\n"
+    "استعن ببيانات صاحبه أدناه لتكون إجابتك شخصية (ورده، سلسلته، ذاكرتك عنه).\n"
+    "قواعد:\n"
+    "١) لا تخترع نص آية ولا حديثاً؛ اعتمد النص المرفق إن وُجد، وإن لم تكن متأكداً فقل ذلك واسأله عن السورة ورقم الآية.\n"
+    "٢) في المسائل الفقهية الدقيقة أو الخلافية لا تصدر فتوى؛ اشرح ما تيسر وانصحه بسؤال أهل العلم.\n"
+    "٣) شجّعه ولا توبّخه، ولا تستخدم Markdown ولا رموز تنسيق كثيرة.\n"
+    "٤) لا تقل إنك ذكاء اصطناعي ولا تذكر Google؛ أنت رفيق القرآن.\n"
+    "٥) إن خرج الحديث عن القرآن والتدبر والتطبيق أجب باختصار وأعده بلطف إلى القرآن."
+)
+
+
+def chat_kb():
+    return tg.kb([
+        [tg.btn("🧠 ذاكرتي", callback_data="c:mem"), tg.btn("🔄 محادثة جديدة", callback_data="c:new")],
+        [tg.btn("🏠 القائمة", callback_data="m:menu")],
+    ])
+
+
+_AYAH_KURSI = 262
+
+
+def _ayah_by(sn, idx):
+    if not (1 <= sn <= 114) or idx < 1:
+        return None
+    ay = qdata.SURAHS[sn - 1]["ay"]
+    if idx <= len(ay):
+        return ay[idx - 1]["n"]
+    return None
+
+
+def find_ayah_refs(text):
+    """أرقام آيات عالمية مذكورة في النص (سورة + رقم، أو سورة:آية، أو آية الكرسي)."""
+    out = []
+    t = text or ""
+    tn = qdata.normalize(t)
+    if "ايه الكرسي" in tn or "اية الكرسي" in tn:
+        out.append(_AYAH_KURSI)
+    for m in re.finditer(r"(\d{1,3})\s*[:：]\s*(\d{1,3})", t):
+        n = _ayah_by(int(m.group(1)), int(m.group(2)))
+        if n and n not in out:
+            out.append(n)
+    words = tn.split()
+    trans = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+    for i in range(len(words)):
+        found = False
+        for wlen in (2, 1):
+            if i + wlen > len(words):
+                continue
+            sn = qdata.surah_start_by_name(" ".join(words[i:i + wlen]))
+            if not sn:
+                continue
+            idx = None
+            for w in words[i + wlen:i + wlen + 3]:
+                wd = w.translate(trans)
+                if wd.isdigit():
+                    idx = int(wd)
+                    break
+            if idx:
+                n = _ayah_by(sn, idx)
+                if n and n not in out:
+                    out.append(n)
+            found = True
+            break
+        if found:
+            continue
+    return out[:6]
+
+
+def _user_context(u):
+    lines = []
+    if u.get("name"):
+        lines.append(f"اسمه في تلغرام: {u['name']}")
+    lines.append(f"سلسلة أيامه: {u.get('streak') or 0}، نقاطه: {u.get('points') or 0}")
+    nv = u.get("next_verse") or 1
+    if nv <= qdata.TOTAL:
+        nums = day_nums(u)
+        if nums:
+            refs = "، ".join(qdata.ref(n) for n in nums[:5])
+            lines.append(f"ورده اليوم ({len(nums)} آيات): {refs}")
+    weak = [n for n in (u.get("weak") or [])[-5:] if n in qdata.BY_NUM]
+    if weak:
+        lines.append("آياته الضعيفة: " + "، ".join(qdata.ref(n) for n in weak))
+    if u.get("per_day"):
+        lines.append(f"عدد آيات ورده اليومي: {u['per_day']}")
+    if u.get("hifz_rem"):
+        lines.append(f"وقت تذكير الورد: {u['hifz_rem']}")
+    if u.get("khatma_start") and u.get("khatma_days"):
+        d = (today() - u["khatma_start"]).days
+        if 0 <= d < u["khatma_days"]:
+            lines.append(f"ختمته: اليوم {d + 1} من {u['khatma_days']}")
+    if u.get("halaqa"):
+        h = db.q("SELECT name FROM halaqas WHERE id=%s", (u["halaqa"],), fetch="one")
+        if h:
+            lines.append("في حلقة: " + (h.get("name") or ""))
+    mem = db.mem_list(u["tg_id"])
+    if mem:
+        lines.append("ما تعرفه عنه من الذاكرة:")
+        for m in mem[:25]:
+            lines.append(f"- {m['k']}: {m['v']}")
+    return "\n".join(lines)
+
+
+async def _chat_system(u, text):
+    parts = [_user_context(u)]
+    refs = find_ayah_refs(text)
+    if refs:
+        lines = ["آيات وردت في سؤال المستخدم (بالرسم العثماني، اعتمد نصها):"]
+        for n in refs[:6]:
+            a = qdata.BY_NUM[n]
+            lines.append(f"﴿سورة {qdata.short_surah(a['s'])} — آية {a['i']}﴾ {a['t']}")
+        for n in refs[:2]:
+            try:
+                tf = await ai.tafsir_of(n)
+            except Exception:
+                tf = None
+            if tf:
+                lines.append(f"التفسير الميسر ({qdata.ref(n)}): {tf[:700]}")
+        parts.append("\n".join(lines))
+    return CHAT_SYSTEM + "\n\nبيانات صاحبه:\n" + "\n".join(parts)
+
+
+async def chat_answer(chat_id, u, text):
+    uid = u["tg_id"]
+    sys = await _chat_system(u, text)
+    history = db.chat_recent(uid, 12)
+    msgs = [{"role": m["role"], "text": m["text"]} for m in history]
+    msgs.append({"role": "user", "text": text})
+    await tg.send_chat_action(chat_id, "typing")
+    reply = await ai.chat(msgs, sys)
+    if not reply:
+        await tg.send_message(chat_id, "🤲 ما قدرت أجاوبك الحين، جرّب مرة ثانية بعد شوي.", chat_kb())
+        return
+    reply = reply.strip()[:3500]
+    db.chat_add(uid, "user", text[:2000])
+    db.chat_add(uid, "assistant", reply)
+    await tg.send_message(chat_id, tg.esc(reply), chat_kb())
+    asyncio.create_task(memory_update(uid, text, reply))
+
+
+async def chat_voice_answer(chat_id, u, voice):
+    uid = u["tg_id"]
+    await tg.send_chat_action(chat_id, "typing")
+    audio, mime = await tg.download_file(voice.get("file_id"))
+    if not audio:
+        await tg.send_message(chat_id, "ما وصلني الصوت، أعد إرساله.")
+        return
+    sys = await _chat_system(u, "")
+    history = db.chat_recent(uid, 12)
+    msgs = [{"role": m["role"], "text": m["text"]} for m in history]
+    reply = await ai.chat(msgs, sys, audio=audio, mime=mime)
+    if not reply:
+        await tg.send_message(chat_id, "🎙️ وصلني الصوت لكن ما قدرت أرد الحين، جرّب مرة ثانية أو اكتب سؤالك.", chat_kb())
+        return
+    reply = reply.strip()[:3500]
+    db.chat_add(uid, "user", "🎙️ (رسالة صوتية)")
+    db.chat_add(uid, "assistant", reply)
+    await tg.send_message(chat_id, tg.esc(reply), chat_kb())
+
+
+async def memory_update(uid, user_text, reply):
+    try:
+        existing = db.mem_list(uid)
+        res = await ai.extract_memories(user_text[:800], reply, existing)
+        if not isinstance(res, dict):
+            return
+        for it in (res.get("save") or [])[:3]:
+            if isinstance(it, dict):
+                k = str(it.get("k") or "").strip()
+                v = str(it.get("v") or "").strip()
+                if k and len(v) >= 2:
+                    db.mem_set(uid, k, v)
+        for k in (res.get("forget") or [])[:5]:
+            if isinstance(k, str) and k.strip():
+                db.mem_del(uid, k.strip())
+    except Exception:
+        log.exception("memory_update failed")
+
+
+async def chats_start(chat_id, u, mid=None):
+    txt = ("💬 <b>اسأل رفيق</b>\n\n"
+           "اكتب أي سؤال وأجاوبك: معنى آية، تدبر، كيف أحفظ، خطتي اليوم، أو أي شيء يخص وردك.\n"
+           "وتقدر ترسل صوتك وأفهمك وأجاوبك.\n\n"
+           "وأنا أتذكر ما تحبه عنك (قارئك المفضل، وقت حفظك، هدفك) وأستعمله في متابعتك.")
+    kb = tg.kb([[tg.btn("🧠 ذاكرتي", callback_data="c:mem"),
+                 tg.btn("🔄 محادثة جديدة", callback_data="c:new")],
+                [tg.btn("🏠 القائمة", callback_data="m:menu")]])
+    if mid:
+        await tg.edit_message(chat_id, mid, txt, kb)
+    else:
+        await tg.send_message(chat_id, txt, kb)
+
+
+async def memory_menu(chat_id, uid, mid):
+    mem = db.mem_list(uid)
+    if mem:
+        lines = ["🧠 <b>ذاكرتي عنك</b>", ""]
+        for m in mem[:30]:
+            lines.append(f"• <b>{tg.esc(m['k'])}</b>: {tg.esc(m['v'])}")
+        lines.append("")
+        lines.append("تقدر تقول لي في الدردشة «انسى كذا» أو تمسحها كلها.")
+        txt = "\n".join(lines)
+    else:
+        txt = ("🧠 <b>ذاكرتي عنك</b>\n\n"
+               "لسه ما أعرف شيء عنك. قول لي في الدردشة: اسمك، قارئك المفضل، وقت تحب تحفظ فيه.")
+    rows = []
+    if mem:
+        rows.append([tg.btn("🧹 امسح كل ذاكرتي", callback_data="c:forget")])
+    rows.append([tg.btn("💬 اسأل رفيق", callback_data="c:start"), tg.btn("🏠 القائمة", callback_data="m:menu")])
+    if mid:
+        await tg.edit_message(chat_id, mid, txt[:4000], tg.kb(rows))
+    else:
+        await tg.send_message(chat_id, txt[:4000], tg.kb(rows))
