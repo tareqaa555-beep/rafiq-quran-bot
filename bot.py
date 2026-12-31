@@ -1436,7 +1436,44 @@ async def halaqa_comp(chat_id, uid, mid):
         top = stats[0][3]
         tn = "أنت" if top["tg_id"] == uid else tg.esc(top["name"] or "عضو")
         txt += f"\n\n🌟 نجم الأسبوع: <b>{tn}</b>"
-    rows = [[tg.btn("🔄 تحديث", cal
+    rows = [[tg.btn("🔄 تحديث", callback_data="h:comp"), tg.btn("👥 الحلقة", callback_data="h:menu")],
+            [tg.btn("🏠 القائمة", callback_data="m:menu")]]
+    if mid:
+        await tg.edit_message(chat_id, mid, txt, tg.kb(rows))
+    else:
+        await tg.send_message(chat_id, txt, tg.kb(rows))
+
+
+async def halaqa_rank(chat_id, uid, mid):
+    u = db.get_user(uid)
+    s = week_start()
+    rows = db.q("""SELECT h.id, h.name, COALESCE(SUM(e.points),0) AS pts, COUNT(DISTINCT m.tg_id) AS mem
+                   FROM halaqas h JOIN halaqa_members m ON m.halaqa=h.id
+                   LEFT JOIN events e ON e.tg_id=m.tg_id AND e.day>=%s
+                   GROUP BY h.id, h.name ORDER BY pts DESC, mem DESC""", (s,), fetch="all") or []
+    if not rows:
+        txt = ("📊 <b>ترتيب الحلقات</b>\n"
+               "ما فيه حلقات بعد هذا الأسبوع. أنشئ حلقة وادعُ أهلك وأصدقاءك!")
+    else:
+        lines = []
+        for i, r in enumerate(rows[:10], 1):
+            medal = ["🥇", "🥈", "🥉"][i - 1] if i <= 3 else f"{i}."
+            lines.append(f"{medal} {tg.esc(r['name'] or 'حلقة')} — {int(r['pts'])} نقطة • {int(r['mem'])} أعضاء")
+        txt = "📊 <b>ترتيب الحلقات هذا الأسبوع</b>\n" + "\n".join(lines)
+        own = next((i for i, r in enumerate(rows, 1) if r["id"] == u.get("halaqa")), None)
+        if own:
+            if own > 10:
+                r = rows[own - 1]
+                txt += f"\n\n👥 حلقتك: {tg.esc(r['name'] or '')} — المرتبة {own} ({int(r['pts'])} نقطة)"
+            else:
+                txt += f"\n\n👥 حلقتك في المرتبة {own}"
+        txt += f"\nمن أصل {len(rows)} حلقة"
+    kb = tg.kb([[tg.btn("🔄 تحديث", callback_data="h:rank"), tg.btn("👥 حلقتي", callback_data="h:menu")],
+                [tg.btn("🏠 القائمة", callback_data="m:menu")]])
+    if mid:
+        await tg.edit_message(chat_id, mid, txt, kb)
+    else:
+        await tg.send_message(chat_id, txt, kb)
 
 # ---------- الدردشة والذاكرة ----------
 
