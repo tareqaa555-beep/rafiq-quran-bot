@@ -83,6 +83,84 @@ def _parse_json(txt):
     return None
 
 
+async def _post(body, timeout=90):
+    if not available():
+        return None
+    models = []
+    for m in (cfg.GEMINI_MODEL, "gemini-2.5-flash"):
+        if m and m not in models:
+            models.append(m)
+    for model in models:
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as c:
+                r = await c.post(API_URL.format(model=model),
+                                 headers={"Content-Type": "application/json",
+                                          "x-goog-api-key": cfg.GEMINI_API_KEY},
+                                 json=body)
+            if r.status_code == 200:
+                return _extract_text(r.json()) or None
+            log.warning("gemini %s %s: %s", model, r.status_code, r.text[:300])
+            if r.status_code in (400, 404):
+                continue
+        except Exception as e:
+            log.warning("gemini %s call failed: %s", model, str(e)[:120])
+    return None
+
+
+async def chat(messages, system=None, audio=None, mime="audio/ogg", timeout=90):
+    """محادثة: messages قائمة {role: user|assistant, text}. audio اختياري لرسالة صوتية."""
+    if not available():
+        return None
+    contents = []
+    for m in messages:
+        role = "model" if m.get("role") == "assistant" else "user"
+        t = (m.get("text") or "").strip()
+        if not t:
+            continue
+        contents.append({"role": role, "parts": [{"text": t}]})
+    if audio:
+        contents.append({"role": "user", "parts": [
+            {"inlineData": {"mimeType": mime or "audio/ogg",
+                            "data": base64.b64encode(audio).decode()}},
+            {"text": "استمع إلى رسالة المستخدم الصوتية هذه وأجب عليها مباشرةً."}]})
+    if not contents:
+        return None
+    body = {"contents": contents,
+            "generationConfig": {"temperature": 0.6, "maxOutputTokens": 1200}}
+    if system:
+        body["systemInstruction"] = {"parts": [{"text": system}]}
+    return await _post(body, timeout=timeout)
+
+
+MEM_SYSTEM = (
+    "أنت تستخرج حقائق ثابتة عن المستخدم من محادثته مع «رفيق القرآن» لتتذكرها في المرات القادمة.\n"
+    "قواعد صارمة:\n"
+    "- احفظ فقط ما صرّح به المستخدم عن نفسه: حفظه، سور يحبها، قارئه المفضل، وقته المناسب، "
+    "مرحلته الدراسية، من يراجع معه، هدفه، صعوبته في الحفظ، تفضيلات أسلوب المتابعة.\n"
+    "- لا تحفظ الأسئلة العابرة ولا المعلومات العامة عن القرآن، ولا تخمّن.\n"
+    "- لا تحفظ معلومات حساسة (ذنوب، أمراض، أموال، أرقام هواتف).\n"
+    "- إن جاءت معلومة جديدة تخالف القديمة فاحفظ الجديدة بنفس المفتاح.\n"
+    "- استخدم مفاتيح قصيرة ثابتة بالعربية مثل: الاسم، الهدف، الحفظ، السور المحبوبة، القارئ المفضل، "
+    "وقت الحفظ، المراجعة، الصعوبات، العائلة، العمل، تفضيلات.\n"
+    "- إن طلب المستخدم نسيان معلومة فاذكر مفتاحها في forget.\n"
+    "أعد JSON فقط بالشكل: {\"save\": [{\"k\": \"...\", \"v\": \"...\"}], \"forget\": []}\n"
+    "إن لم يكن هناك ما يستحق الحفظ: {\"save\": [], \"forget\": []}"
+)
+
+
+async def extract_memories(user_text, reply_text, existing):
+    if not available():
+        return None
+    ex = "؛ ".join(f"{m['k']}: {m['v']}" for m in (existing or [])[:30]) or "لا شيء"
+    prompt = (f"المخزون حالياً: {ex}\n\n"
+              f"رسالة المستخدم: {user_text}\n\n"
+              f"رد المساعد: {reply_text[:800]}\n\n"
+              "استخرج ما يستحق الحفظ أو النسيان من رسالة المستخدم.")
+    txt = await generate(prompt, system=MEM_SYSTEM, json_mode=True, temperature=0.1, timeout=40)
+    j = _parse_json(txt)
+    return j if isinstance(j, dict) else None
+
+
 async def check_recitation(ayah_text, audio_bytes, mime="audio/ogg"):
     """يقارن تلاوة صوتية بنص الآية. يرجع dict فيه score/wrong/note أو None."""
     if not available():
